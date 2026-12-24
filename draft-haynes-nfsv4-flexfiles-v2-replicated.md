@@ -1,5 +1,5 @@
 ---
-title: REPLICATED Encoding for the Flexible File Version 2 Layout Type
+title: REPLICATED Encoding
 abbrev: REPLICATED Encoding
 docname: draft-haynes-nfsv4-flexfiles-v2-replicated-latest
 category: std
@@ -28,30 +28,8 @@ author:
   email: loghyr@gmail.com
   org: Hammerspace
 normative:
-  I-D.haynes-nfsv4-flexfiles-v2:
-    title: Parallel NFS (pNFS) Flexible File Layout Version 2
-    author:
-    - ins: T. Haynes
-      name: Thomas Haynes
-    seriesinfo:
-      Internet-Draft: draft-haynes-nfsv4-flexfiles-v2-10
-    date: '2026-12-24'
-    target: https://datatracker.ietf.org/doc/html/draft-haynes-nfsv4-flexfiles-v2-10
-    display: BASE
-  I-D.haynes-nfsv4-flexfiles-v2-chunks:
-    title: Chunk Substrate and Operations for the Flexible File Version 2 Layout
-      Type
-    author:
-    - ins: T. Haynes
-      name: Thomas Haynes
-    seriesinfo:
-      Internet-Draft: draft-haynes-nfsv4-flexfiles-v2-chunks-00
-    date: '2026-12-24'
-    target: https://datatracker.ietf.org/doc/html/draft-haynes-nfsv4-flexfiles-v2-chunks-00
-    display: CHUNKS
   I-D.haynes-nfsv4-flexfiles-v2-encoding-registry:
-    title: Encoding Framework and Registry for the Flexible File Version 2 Layout
-      Type
+    title: Encoding Framework and Registry
     author:
     - ins: T. Haynes
       name: Thomas Haynes
@@ -76,9 +54,7 @@ submissiontype: IETF
 
 --- abstract
 
-This document specifies the REPLICATED encoding for the Flexible File Version 2 Layout Type.
-It is part of a family of specifications extending Parallel NFS
-(pNFS), which separates metadata management from data access.
+This document specifies the REPLICATED encoding on byte blocks.
 
 --- note_Note_to_Readers
 
@@ -89,94 +65,51 @@ consensus. Source and discussion information appear above.
 
 # Introduction
 
-Parallel NFS (pNFS) separates file metadata management from data
-access on storage devices. This document specifies the REPLICATED encoding for the Flexible File Version 2 Layout Type.
+An encoding maps input bytes to an ordered collection of output shards.
+Consuming protocols define parameter
+carriage, framing, placement, access control, and repair operations.
 
-The layout and chunk protocol are specified in
-{{I-D.haynes-nfsv4-flexfiles-v2}} and
-{{I-D.haynes-nfsv4-flexfiles-v2-chunks}}.
+In this document, k and m denote data and redundancy shard counts;
+replication uses N for the copy count. The design motivation is
+recorded in {{I-D.haynes-nfsv4-flexfiles-v2-requirements}}.
 
-The encoding framework and registry are specified in
+The encoding framework and registry are defined in
 {{I-D.haynes-nfsv4-flexfiles-v2-encoding-registry}}.
 
 # Requirements Language
 
 {::boilerplate bcp14-tagged}
 
-# FFV2_ENCODING_REPLICATED {#sec-encoding-replicated}
+# REPLICATED Encoding {#sec-encoding-replicated}
 
-FFV2_ENCODING_REPLICATED is the chunked-with-integrity peer of
-PASSTHROUGH.  The chunk produced for each replica is the
-application data verbatim -- no transform, no parity shards --
-but it travels on the wire and is stored on the data server
-through CHUNK_WRITE / CHUNK_READ and so carries every integrity
-property the encoded encoding types carry.
+REPLICATED maps an input block D to N byte-identical output shards,
+where N is a positive replica count. Output slots are numbered
+0 through N-1; each contains D with its original length and byte order.
+The transformation adds no parity, padding, header, or checksum bytes.
 
-What FFV2_ENCODING_REPLICATED keeps from the mirror model:
+Any one intact output shard reconstructs the input by copying its
+bytes. The encoding tolerates loss of up to N-1 replicas when one
+intact copy remains. It does not itself identify which copy is intact
+when surviving copies disagree; a consuming protocol supplies any
+integrity and version-selection rules it requires.
 
--  Zero encoding compute at the client.  Each replica's chunk is
-   the input bytes; there is no transform to apply on write and
-   nothing to decode on read.
--  Storage cost of N x payload, where N is the replica count.
-   Mirroring trades storage for redundancy without the
-   reconstruction machinery that erasure coding requires.
--  Reading any one intact replica is sufficient.  If a replica
-   fails to verify (see below), the client tries another.
-
-What FFV2_ENCODING_REPLICATED adds beyond PASSTHROUGH, by virtue
-of using CHUNK_WRITE and CHUNK_READ:
-
--  Per-chunk checksum on write and on read.  The CRC is computed
-   by the client over the chunk header and chunk payload with
-   the checksum field itself treated as zero
-   ({{Section 10.7 of I-D.haynes-nfsv4-flexfiles-v2-chunks}}), sent on the wire with the chunk,
-   recomputed by the data server before storing, and
-   recomputed again from disk by the data server on every
-   CHUNK_READ.  Wire-level bit flips are caught before the
-   chunk is stored; on-disk bit rot is caught the next time
-   the chunk is read.
--  Per-chunk repair granularity.  When one replica's CRC fails
-   to verify and another replica's verifies, the repair unit
-   is the chunk, not the file: CHUNK_READ the good replica,
-   CHUNK_WRITE to the bad replica, done.  No whole-file
-   resilvering is required.
--  Per-chunk concurrent writer disambiguation.  Mirrored
-   writes carry the same chunk_guard4 ({{Section 10.2 of I-D.haynes-nfsv4-flexfiles-v2-chunks}})
-   the erasure encoding types do.  Two clients racing to write
-   the same offset of the same file fan out to every replica
-   with a guard pair (generation, owning-client short-id) per
-   chunk; the CHUNK_FINALIZE step resolves which writer's
-   chunk wins and the other writer observes a deterministic
-   loss instead of an unresolved split-mirror.
-
-What FFV2_ENCODING_REPLICATED is for: files where the deployment
-wants integrity and replication without the storage savings or
-the reconstruction story of erasure coding.  Small files that
-do not exceed a single stripe, files whose access pattern is
-read-mostly and where the N x storage cost is acceptable, and
-files where the operator prefers the simplicity of "any one
-replica is the file" over "k of (k + m) shards reconstruct the
-file."  The coding choice is per-file; a deployment can mix
-mirrored and erasure-coded files in the same namespace and
-pick whichever fits each file's profile.
-
-What FFV2_ENCODING_REPLICATED is not: a substitute for erasure
-coding when storage efficiency or multi-replica fault tolerance
-matters.  An N-way mirror tolerates up to N-1 replica losses
-but costs N x the payload; a (k, m) erasure coding tolerates m
-losses at (k + m)/k x the payload.  Both have per-chunk
-integrity under this document; the choice is the
-cost-vs-tolerance one.
+For an input of L bytes, each output is L bytes and total encoded
+storage is N times L. Empty inputs produce N empty outputs.
+Replica placement, envelopes, access control, write coordination,
+and repair operations are consuming-protocol bindings.
 
 # Security Considerations
 
-An encoding provides redundancy against data loss. It does not
-authenticate a writer or establish the integrity of reconstructed
-data. The chunk checksum, authorization, and repair validation
-requirements in {{I-D.haynes-nfsv4-flexfiles-v2-chunks}} and
-{{I-D.haynes-nfsv4-flexfiles-v2}} apply to each encoding defined here.
-An implementation validates the layout's geometry and bounds
-before allocating buffers or processing encoded data.
+Redundancy does not authenticate an encoder or establish the integrity
+of reconstructed content. These transformations supply no access
+control, transport protection, or version-selection mechanism.
+Consuming protocols provide those mechanisms where required.
+
+Implementations MUST validate parameter bounds, shard indices, lengths,
+and arithmetic before allocating buffers or processing encoded input.
+Resource limits MUST account for the encoded output and reconstruction
+working space. Invalid input MUST NOT cause unchecked allocation or
+out-of-bounds access.
 
 # IANA Considerations
 
